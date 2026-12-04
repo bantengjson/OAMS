@@ -67,18 +67,35 @@ export function buildUrl(path: string, query?: QueryInput): string {
   return `${API_BASE}${path}${qs ? `?${qs}` : ''}`;
 }
 
-async function parseBody(response: Response): Promise<unknown> {
-  if (response.status === 204) return undefined;
+/**
+ * The API answers in JSON, always. Anything else on an error came from whatever stands in
+ * front of it -- the dev proxy, Nginx -- so `fromApi` records which of the two we are holding.
+ */
+interface ParsedBody {
+  fromApi: boolean;
+  body: unknown;
+}
+
+async function parseBody(response: Response): Promise<ParsedBody> {
+  if (response.status === 204) return { fromApi: true, body: undefined };
   const type = response.headers.get('content-type') ?? '';
   if (!type.includes('application/json')) {
     const text = await response.text().catch(() => '');
-    return text ? { message: text } : undefined;
+    return { fromApi: false, body: text ? { message: text } : undefined };
   }
-  return response.json().catch(() => undefined);
+  return { fromApi: true, body: await response.json().catch(() => undefined) };
 }
 
-function toApiError(status: number, body: unknown): ApiError {
-  const obj = (body ?? {}) as { message?: unknown; errors?: unknown };
+/**
+ * A 5xx that did not come from the API means nothing answered for it: in dev the backend is
+ * still starting, in production it is down or restarting. Either way the page should say so
+ * rather than show the proxy's own English "Internal Server Error".
+ */
+export const API_NOT_UP = 'Server API belum siap. Tunggu beberapa detik, lalu coba lagi.';
+
+function toApiError(status: number, parsed: ParsedBody): ApiError {
+  if (status >= 500 && !parsed.fromApi) return new ApiError(status, API_NOT_UP);
+  const obj = (parsed.body ?? {}) as { message?: unknown; errors?: unknown };
   const message =
     typeof obj.message === 'string' && obj.message.trim()
       ? obj.message
@@ -171,9 +188,9 @@ async function requestWithRefresh(path: string, init: RequestOptions): Promise<R
 
 export async function apiFetch<T>(path: string, init: RequestOptions = {}): Promise<T> {
   const response = await requestWithRefresh(path, init);
-  const body = await parseBody(response);
-  if (!response.ok) throw toApiError(response.status, body);
-  return body as T;
+  const parsed = await parseBody(response);
+  if (!response.ok) throw toApiError(response.status, parsed);
+  return parsed.body as T;
 }
 
 /** Multipart upload (photos, documents). */

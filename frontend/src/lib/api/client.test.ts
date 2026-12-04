@@ -176,4 +176,42 @@ describe('api client', () => {
       message: 'Tidak dapat terhubung ke server.',
     });
   });
+
+  // The dev proxy and Nginx both answer with their own plain-text 5xx when the API is not
+  // listening yet; it is the startup gap, not a fault in the request.
+  it('reads a plain-text 5xx as an API that is not up', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response('Internal Server Error', { status: 500, headers: { 'content-type': 'text/plain' } }),
+    );
+    await expect(api.post('/auth/login', {})).rejects.toMatchObject({
+      status: 500,
+      message: 'Server API belum siap. Tunggu beberapa detik, lalu coba lagi.',
+    });
+  });
+
+  it('says the same for the 502 and 504 a proxy gives for a dead upstream', async () => {
+    for (const status of [502, 504]) {
+      fetchMock.mockResolvedValueOnce(new Response('<html>Bad Gateway</html>', { status }));
+      await expect(api.get('/assets')).rejects.toMatchObject({
+        status,
+        message: 'Server API belum siap. Tunggu beberapa detik, lalu coba lagi.',
+      });
+    }
+  });
+
+  it('still shows what the API itself says when a real 500 comes back as JSON', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(500, { message: 'Gagal menyimpan berkas.' }));
+    await expect(api.post('/assets', {})).rejects.toMatchObject({
+      status: 500,
+      message: 'Gagal menyimpan berkas.',
+    });
+  });
+
+  it('falls back to its own wording for a JSON 500 with no message', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(500, { statusCode: 500 }));
+    await expect(api.get('/assets')).rejects.toMatchObject({
+      status: 500,
+      message: 'Terjadi kesalahan pada server.',
+    });
+  });
 });
