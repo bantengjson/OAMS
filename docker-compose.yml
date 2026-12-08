@@ -28,6 +28,7 @@ services:
       context: .
       dockerfile: infrastructure/docker/backend.Dockerfile
     restart: unless-stopped
+    init: true
     env_file: .env
     environment:
       NODE_ENV: production
